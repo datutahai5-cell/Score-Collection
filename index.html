@@ -100,6 +100,8 @@ td select{padding:5px 4px;font-size:14px}
 <div><label>クラス名</label><input id="cfName" placeholder="例：4年1組"></div>
 <div><label>教科</label><input id="cfSubject" placeholder="例：国語"></div>
 <div><label>人数</label><input id="cfSize" type="number" min="1" max="60" value="40"></div>
+<div><label>年度（令和）</label><input id="cfYear" type="number" min="1" max="99"></div>
+<div class="muted" style="align-self:end">記録は5年度分まで保存します。6年目になると一番古い年度のクラス・教科を自動で消します。</div>
 </div>
 <label>名前（1行に1人・番号順。この端末の中だけに保存され、シートには送られません）</label>
 <textarea id="cfNames" rows="4" placeholder="名前を入れなくても番号だけで使えます"></textarea>
@@ -216,9 +218,12 @@ function uid(){return 'id'+Date.now().toString(36)+Math.random().toString(36).sl
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function emptyView(){return {tests:[],scores:{},overrides:{}};}
 function emptyTerm(){return {views:{v1:emptyView(),v2:emptyView(),v3:emptyView()}};}
+function schoolYearNow(){var d=new Date();return d.getMonth()>=3?d.getFullYear():d.getFullYear()-1;}
+function reiwaLabel(y){return '令和'+(y-2018)+'年度';}
 function normalizeClass(c){
  c=c||{};c.id=c.id||uid();c.name=c.name||'';c.subject=c.subject||'';
  c.size=Math.max(1,Math.min(60,Number(c.size)||40));
+ c.year=(Number(c.year)>=2019&&Number(c.year)<=2100)?Number(c.year):schoolYearNow();
  c.terms=c.terms||{};
  TERMS.forEach(function(t){
   if(!c.terms[t[0]])c.terms[t[0]]=emptyTerm();
@@ -239,6 +244,21 @@ function normalize(s){
  if(!s.classes.some(function(c){return c.id===s.currentClassId;}))
   s.currentClassId=s.classes.length?s.classes[0].id:null;
  return s;
+}
+function pruneOldYears(){
+ if(!state||!state.classes.length)return [];
+ var maxY=Math.max.apply(null,state.classes.map(function(c){return c.year;}));
+ var cutoff=maxY-4;
+ var removed=state.classes.filter(function(c){return c.year<cutoff;});
+ if(!removed.length)return [];
+ state.classes=state.classes.filter(function(c){return c.year>=cutoff;});
+ removed.forEach(function(c){delete namesMap[c.id];});
+ saveNames();state=normalize(state);
+ return removed;
+}
+function pruneNotice(removed){
+ if(!removed.length)return;
+ alert('5年度分を過ぎたため、一番古い年度の記録を消しました。\n\n'+removed.map(function(c){return '・'+reiwaLabel(c.year)+' '+c.name+' '+c.subject;}).join('\n'));
 }
 var state;
 try{state=normalize(JSON.parse(localStorage.getItem(KEY)));}catch(e){state=normalize(null);}
@@ -277,8 +297,10 @@ function markClass(m){return m==='◎'?'ex':(m==='○'?'good':(m==='△'?'low':'
 function renderAll(){renderChips();renderTabs();renderGrid();}
 function renderChips(){
  var html='';
- state.classes.forEach(function(c){
-  html+='<button class="chip'+(c.id===state.currentClassId?' on':'')+'" data-class="'+c.id+'">'+esc(c.name)+' '+esc(c.subject)+'</button>';
+ var years={};state.classes.forEach(function(c){years[c.year]=1;});
+ var multiYear=Object.keys(years).length>1;
+ state.classes.slice().sort(function(a,b){return b.year-a.year||a.name.localeCompare(b.name,'ja')||a.subject.localeCompare(b.subject,'ja');}).forEach(function(c){
+  html+='<button class="chip'+(c.id===state.currentClassId?' on':'')+'" data-class="'+c.id+'">'+esc(c.name)+' '+esc(c.subject)+(multiYear?'（'+reiwaLabel(c.year)+'）':'')+'</button>';
  });
  html+='<button class="chip add" id="addClassChip">＋ クラス・教科を追加</button>';
  var c=curClass();
@@ -410,6 +432,7 @@ function openClassForm(c){
  $('cfName').value=c?c.name:'';
  $('cfSubject').value=c?c.subject:'';
  $('cfSize').value=c?c.size:40;
+ $('cfYear').value=(c?c.year:schoolYearNow())-2018;
  var lines=[];
  if(c)for(var n=1;n<=c.size;n++)lines.push(pupilName(c,n));
  $('cfNames').value=lines.join('\n').replace(/\n+$/,'');
@@ -422,12 +445,13 @@ $('cfSave').onclick=function(){
  var name=$('cfName').value.trim(),subject=$('cfSubject').value.trim();
  if(!name||!subject){alert('クラス名と教科を入れてください。');return;}
  var size=Math.max(1,Math.min(60,Number($('cfSize').value)||40));
+ var year=(Number($('cfYear').value)||(schoolYearNow()-2018))+2018;
  var c;
  if(editingClassId){
   c=state.classes.filter(function(x){return x.id===editingClassId;})[0];
-  c.name=name;c.subject=subject;c.size=size;
+  c.name=name;c.subject=subject;c.size=size;c.year=year;
  }else{
-  c=normalizeClass({name:name,subject:subject,size:size});
+  c=normalizeClass({name:name,subject:subject,size:size,year:year});
   state.classes.push(c);state.currentClassId=c.id;
  }
  var m={};
@@ -435,7 +459,8 @@ $('cfSave').onclick=function(){
   var v=line.trim();if(v)m[i+1]=v;
  });
  namesMap[c.id]=m;saveNames();
- save();closeForms();renderAll();
+ var removed=pruneOldYears();
+ save();closeForms();renderAll();pruneNotice(removed);
 };
 $('cfDelete').onclick=function(){
  if(!editingClassId)return;
@@ -623,7 +648,8 @@ function pullSync(){
    syncCfg.version=res.version;syncCfg.dirty=false;saveSyncCfg();
    syncBusy=false;renderAll();
    setSyncStatus('☁ 同期済み');
-   alert('シートから読み込みました（クラス・教科 '+state.classes.length+' 件）。');
+   var removedP=pruneOldYears();if(removedP.length){save();renderAll();}
+   alert('シートから読み込みました（クラス・教科 '+state.classes.length+' 件）。');pruneNotice(removedP);
   });
  }).catch(function(){
   syncBusy=false;
@@ -696,7 +722,10 @@ $('lockPin').onkeydown=function(e){if(e.key==='Enter')$('unlockBtn').click();};
 if(localStorage.getItem(PIN_KEY)&&!sessionStorage.getItem('score_unlocked')){
  $('lockScreen').classList.add('open');
 }
+var removedInit=pruneOldYears();
+if(removedInit.length)save();
 renderAll();
+if(removedInit.length)pruneNotice(removedInit);
 if(syncReady()){
  setSyncStatus(syncCfg.dirty?'未同期の記録があります':'☁ 同期済み');
  if(syncCfg.dirty)pushSync(false);
